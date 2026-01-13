@@ -1,0 +1,212 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Dharwad Live Traffic Alerts</title>
+    
+    <link rel="manifest" href="/manifest.json">
+    <meta name="theme-color" content="#007bff">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&display=swap" rel="stylesheet">
+
+    <style>
+        :root {
+            --primary-color: #007bff;
+            --secondary-color: #6c757d;
+            --danger-color: #dc3545;
+            --background-color: #f4f7f6;
+            --border-radius: 8px;
+            --box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+        }
+        body { font-family: 'Roboto', sans-serif; margin: 0; background-color: var(--background-color); color: #343a40; }
+        .container { padding: 1em; }
+        h1, h2 { border-bottom: 3px solid var(--primary-color); padding-bottom: 10px; margin-top: 1.5em; }
+        ul { list-style-type: none; padding: 0; }
+        li { border-left: 5px solid var(--secondary-color); border-radius: var(--border-radius); padding: 15px; margin-bottom: 15px; background-color: #fff; box-shadow: var(--box-shadow); }
+        form { margin-top: 1em; padding: 20px; background-color: #fff; border-radius: var(--border-radius); box-shadow: var(--box-shadow); }
+        input, button { width: calc(100% - 22px); margin-bottom: 15px; padding: 12px; border-radius: var(--border-radius); border: 1px solid #ccc; font-size: 1em; }
+        button { cursor: pointer; background-color: var(--primary-color); color: white; border: none; font-weight: 700; }
+        #notifications { position: fixed; top: 10px; right: 10px; z-index: 1000; width: 90%; max-width: 350px; }
+        .notification { background: linear-gradient(45deg, #ff6b6b, var(--danger-color)); color: white; padding: 15px; margin-bottom: 10px; border-radius: var(--border-radius); box-shadow: 0 4px 15px rgba(0,0,0,0.25); font-weight: 500; }
+        #user-info { background: linear-gradient(45deg, #1e90ff, var(--primary-color)); color: white; padding: 15px; border-radius: var(--border-radius); box-shadow: var(--box-shadow); text-align: center; }
+    </style>
+    <script src="https://cdn.jsdelivr.net/npm/sockjs-client@1/dist/sockjs.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/stompjs@2.3.3/lib/stomp.min.js"></script>
+</head>
+<body>
+    <div class="container">
+        <h1>Dharwad Live Traffic</h1>
+        <div id="user-info">Initializing...</div>
+        <h2>Live Accidents</h2>
+        <ul id="accidents-list"><li>No accidents reported yet.</li></ul>
+        <div id="notifications"></div>
+        <h2>Manual Controls</h2>
+        <form id="report-form">
+            <h3>Manually Report an Accident</h3>
+            <label for="acc-lat">Latitude:</label> <input type="number" step="any" id="acc-lat" required>
+            <label for="acc-lon">Longitude:</label> <input type="number" step="any" id="acc-lon" required>
+            <label for="acc-name">Location Name:</label> <input type="text" id="acc-name" placeholder="e.g., Jubilee Circle" required>
+            <label for="acc-desc">Description:</label> <input type="text" id="acc-desc" placeholder="e.g., Cattle on Road" required>
+            <button type="submit">Report Accident</button>
+        </form>
+    </div>
+
+    <script>
+        if ('serviceWorker' in navigator) {
+            window.addEventListener('load', () => {
+                navigator.serviceWorker.register('/sw.js').then(reg => console.log('ServiceWorker registered.'), err => console.log('ServiceWorker registration failed: ', err));
+            });
+        }
+
+        const userInfoDiv = document.getElementById('user-info');
+        const accidentsList = document.getElementById('accidents-list');
+        const notificationsDiv = document.getElementById('notifications');
+        let currentUser = null;
+
+        function generateRandomUsername() {
+            const adjectives = ["Speedy", "Agile", "Rapid", "Quick", "Alert", "Cautious"];
+            const nouns = ["Driver", "Commuter", "Navigator", "Explorer", "Rider"];
+            return `${adjectives[Math.floor(Math.random() * adjectives.length)]}${nouns[Math.floor(Math.random() * nouns.length)]}${Math.floor(Math.random() * 100)}`;
+        }
+
+        async function fetchInitialAccidents() {
+            try {
+                const response = await fetch('/api/accidents');
+                if (!response.ok) throw new Error('Failed to fetch initial accidents');
+                const accidents = await response.json();
+                accidents.forEach(addAccidentToList);
+            } catch (error) {
+                console.error("Error fetching initial accidents:", error);
+            }
+        }
+
+        async function initializeApp() {
+            const username = generateRandomUsername();
+            updateUserInfoDisplay(false, username, "Getting location...");
+            await fetchInitialAccidents();
+            connectWebSocket(); // Connect to the public channel immediately
+
+            try {
+                const position = await new Promise((resolve, reject) => navigator.geolocation.getCurrentPosition(resolve, reject, { enableHighAccuracy: true }));
+                const { latitude, longitude } = position.coords;
+                
+                const response = await fetch('/api/users', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ username, latitude, longitude, lastKnownLocationName: "Live Location" })
+                });
+                if (!response.ok) throw new Error('Failed to create user on backend.');
+                
+                currentUser = await response.json();
+                updateUserInfoDisplay();
+                startLiveTracking();
+            } catch (error) {
+                console.error("Initialization failed:", error);
+                updateUserInfoDisplay(true, username, "Could not get location. Live alerts may not be accurate.");
+            }
+        }
+
+        function startLiveTracking() {
+            navigator.geolocation.watchPosition(
+                (position) => {
+                    const { latitude, longitude } = position.coords;
+                    currentUser.latitude = latitude;
+                    currentUser.longitude = longitude;
+                    updateUserInfoDisplay();
+                    updateBackendLocation(latitude, longitude);
+                },
+                (error) => { console.error("Error watching position:", error); },
+                { enableHighAccuracy: true }
+            );
+        }
+
+        async function updateBackendLocation(latitude, longitude) {
+            if (!currentUser) return;
+            try {
+                await fetch(`/api/users/${currentUser.id}/location`, {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ latitude, longitude, locationName: "Live Location" })
+                });
+            } catch (error) {
+                console.error("Failed to update backend location:", error);
+            }
+        }
+
+        function connectWebSocket() {
+            console.log("Attempting to connect to WebSocket...");
+            const stompClient = Stomp.over(new SockJS('/ws'));
+
+            const onConnect = (frame) => {
+                console.log('WebSocket Connection Successful!', frame);
+                // *** THIS IS THE FIX: Subscribing to the single public topic ***
+                const publicTopic = "/topic/accidents";
+                console.log(`Subscribing to: ${publicTopic}`);
+                stompClient.subscribe(publicTopic, (message) => {
+                    const notificationPayload = JSON.parse(message.body);
+                    console.log("Received public broadcast:", notificationPayload);
+
+                    // Only show notification if this user is the target
+                    if (currentUser && notificationPayload.targetUsername === currentUser.username) {
+                        console.log("This notification is for me!");
+                        showNotification(notificationPayload.accident);
+                    }
+                    // Always update the list for everyone
+                    addAccidentToList(notificationPayload.accident);
+                });
+            };
+
+            const onError = (error) => {
+                console.error('WebSocket Connection Error:', error);
+            };
+
+            stompClient.connect({}, onConnect, onError);
+        }
+
+        function updateUserInfoDisplay(isError = false, username = "User", status = "") {
+            if (isError) {
+                userInfoDiv.innerHTML = `Welcome, <strong>${username}</strong>!<br>${status}`;
+                return;
+            }
+            if (!currentUser) return;
+            userInfoDiv.innerHTML = `Welcome, <strong>${currentUser.username}</strong>!<br>
+                                     Your Location: ${currentUser.latitude.toFixed(4)}, ${currentUser.longitude.toFixed(4)}`;
+        }
+
+        function showNotification(accident) {
+            const notification = document.createElement('div');
+            notification.className = 'notification';
+            notification.innerHTML = `<strong>NEARBY ACCIDENT ALERT!</strong><br>${accident.description} at ${accident.locationName}`;
+            notificationsDiv.appendChild(notification);
+            setTimeout(() => notification.remove(), 7000);
+        }
+
+        function addAccidentToList(accident) {
+            if (accidentsList.firstChild && accidentsList.firstChild.textContent.includes('No accidents')) {
+                accidentsList.innerHTML = '';
+            }
+            const li = document.createElement('li');
+            li.innerHTML = `<strong>${accident.locationName}</strong>: ${accident.description}<br>
+                            <small>Coords: ${accident.latitude.toFixed(4)}, ${accident.longitude.toFixed(4)} | Time: ${new Date(accident.time).toLocaleTimeString()}</small>`;
+            accidentsList.prepend(li);
+        }
+
+        document.getElementById('report-form').addEventListener('submit', async e => {
+            e.preventDefault();
+            const accident = {
+                latitude: parseFloat(document.getElementById('acc-lat').value),
+                longitude: parseFloat(document.getElementById('acc-lon').value),
+                locationName: document.getElementById('acc-name').value,
+                description: document.getElementById('acc-desc').value
+            };
+            await fetch('/api/accidents', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(accident) });
+            e.target.reset();
+        });
+
+        initializeApp();
+    </script>
+</body>
+</html>

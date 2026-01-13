@@ -1,0 +1,21 @@
+
+{
+  "short_name": "Dharwad Alerts",
+  "name": "Dharwad Live Traffic Alerts",
+  "icons": [
+    {
+      "src": "https://placehold.co/192x192/007bff/white?text=Alert",
+      "type": "image/png",
+      "sizes": "192x192"
+    },
+    {
+      "src": "https://placehold.co/512x512/007bff/white?text=Alert",
+      "type": "image/png",
+      "sizes": "512x512"
+    }
+  ],
+  "start_url": ".",
+  "display": "standalone",
+  "theme_color": "#007bff",
+  "background_color": "#ffffff"
+}
